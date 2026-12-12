@@ -293,13 +293,25 @@ func (a *GUIApp) BandwidthTraffic() ([]BandwidthTrafficDTO, error) {
 }
 
 func (a *GUIApp) BandwidthMeasurements() ([]BandwidthMeasurementDTO, error) {
-	runtime, err := a.activeRuntime()
-	if err != nil {
-		return nil, err
+	a.mu.RLock()
+	supervisor := a.supervisor
+	a.mu.RUnlock()
+	var measurements []trafficmetrics.DeviceSnapshot
+	var currentRuntime *coreapp.Runtime
+	if supervisor != nil {
+		currentRuntime = supervisor.Current()
 	}
-	measurements, err := runtime.BandwidthMeasurements()
-	if err != nil {
-		return nil, err
+	if currentRuntime != nil {
+		var err error
+		measurements, err = currentRuntime.BandwidthMeasurements()
+		// Health reports sampling failures. Keep the last measured totals visible.
+		if err != nil && len(measurements) == 0 {
+			return nil, err
+		}
+	} else if snapshot, loadErr := loadHistorySnapshot(); loadErr == nil {
+		measurements = trafficmetrics.SnapshotsFromState(snapshot.Traffic)
+	} else {
+		return nil, loadErr
 	}
 	result := make([]BandwidthMeasurementDTO, 0, len(measurements))
 	for _, current := range measurements {

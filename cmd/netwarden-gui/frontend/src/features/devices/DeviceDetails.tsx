@@ -24,7 +24,7 @@ import type { Device } from "@/lib/wails/types"
 import type { BandwidthLimit } from "@/lib/wails/types"
 import { BandwidthSection } from "@/features/bandwidth/BandwidthSection"
 import { useSetDeviceWhitelisted, useSetNickname } from "./devices.queries"
-import { isControlEligible } from "./device-list"
+import { deviceDisplayName, isControlEligible, manufacturer } from "./device-list"
 import {
   useControlAudit,
   useDisconnectDevice,
@@ -114,7 +114,8 @@ export function DeviceDetails({
                   />
                 ))}
                 <CopyDetail label="MAC address" value={device.mac} />
-                <Detail label="Vendor" value={device.vendor || "Unknown"} />
+                <Detail label="Device name" value={deviceDisplayName(device)} />
+                <Detail label="Manufacturer" value={manufacturer(device.vendor)} />
                 <Detail label="Type" value={device.type || "Unknown"} />
                 <div className="flex justify-between py-2 text-xs">
                   <dt className="text-muted-foreground">Status</dt>

@@ -5,7 +5,10 @@ import (
 	"time"
 
 	coreapp "github.com/amdzy/NetWarden/internal/app"
+	appconfig "github.com/amdzy/NetWarden/internal/config"
+	"github.com/amdzy/NetWarden/internal/history"
 	"github.com/amdzy/NetWarden/internal/shaping"
+	trafficmetrics "github.com/amdzy/NetWarden/internal/traffic"
 )
 
 func TestBandwidthHealthTransitionsUseRecentDeltas(t *testing.T) {
@@ -35,5 +38,45 @@ func TestBandwidthHealthTransitionsUseRecentDeltas(t *testing.T) {
 func TestCounterDeltaHandlesRuntimeReset(t *testing.T) {
 	if got := counterDelta(3, 10); got != 3 {
 		t.Fatalf("counter delta after reset = %d, want 3", got)
+	}
+}
+
+func TestBandwidthMeasurementsFallsBackToPersistedHistoryWhenStopped(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configDir)
+	t.Setenv("APPDATA", configDir)
+	t.Setenv("HOME", configDir)
+
+	configPath, err := appconfig.DefaultPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 7, 31, 12, 0, 0, 0, time.UTC)
+	mac := "02:00:00:00:00:20"
+	if err := history.NewStore(configPath + ".history.json").Save(history.Snapshot{
+		Traffic: trafficmetrics.State{
+			Sessions: []trafficmetrics.Session{
+				{ID: "s1", MAC: mac, StartedAt: now.Add(-2 * time.Hour), EndedAt: now.Add(-time.Hour), UploadBytes: 400, DownloadBytes: 1200},
+				{ID: "s2", MAC: mac, StartedAt: now.Add(-30 * time.Minute), EndedAt: now, UploadBytes: 600, DownloadBytes: 800},
+			},
+			Buckets: []trafficmetrics.Bucket{
+				{MAC: mac, Granularity: "day", Start: now.Truncate(24 * time.Hour), UploadBytes: 1000, DownloadBytes: 2000, PeakUploadBPS: 8000, PeakDownloadBPS: 16000},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	app := NewGUIApp()
+	measurements, err := app.BandwidthMeasurements()
+	if err != nil {
+		t.Fatalf("BandwidthMeasurements() returned error when stopped: %v", err)
+	}
+	if len(measurements) != 1 ||
+		measurements[0].MAC != mac ||
+		measurements[0].UploadBytes != 1000 || measurements[0].DownloadBytes != 2000 ||
+		measurements[0].UploadBPS != 0 || measurements[0].DownloadBPS != 0 ||
+		measurements[0].PeakUploadBPS != 8000 || measurements[0].PeakDownloadBPS != 16000 {
+		t.Fatalf("persisted measurements = %#v", measurements)
 	}
 }

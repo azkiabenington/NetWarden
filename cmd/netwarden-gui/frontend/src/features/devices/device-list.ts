@@ -28,6 +28,12 @@ export const defaultDevicePreferences: DevicePreferences = {
   descending: false,
 }
 
+export const deviceDisplayName = ({ name, ip }: Device) =>
+  name && name !== ip ? name : "Unnamed device"
+
+export const manufacturer = (vendor?: string) =>
+  vendor === "Private / randomized" ? "Unknown (private MAC)" : vendor?.trim() || "Unknown"
+
 export const isControlEligible = (device: Device) =>
   device.online && device.role === "Device" && device.controlState === "" && !device.whitelisted
 

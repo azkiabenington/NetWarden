@@ -51,8 +51,9 @@ export function BandwidthMonitorView() {
     .sort((left, right) => totalRate(right.measurement) - totalRate(left.measurement))
   const active = rows.filter((row) => monitored.has(row.device.mac.toLowerCase()))
   const busiest = active[0]
-  useEffect(() => { if (!historyMAC && busiest) setHistoryMAC(busiest.device.mac) }, [historyMAC, busiest])
-  const { data: bucketHistory = [] } = useBandwidthHistory(historyMAC, historyRange, available)
+  const defaultHistoryMAC = busiest?.device.mac || rows[0]?.device.mac || ""
+  useEffect(() => { if (!historyMAC && defaultHistoryMAC) setHistoryMAC(defaultHistoryMAC) }, [historyMAC, defaultHistoryMAC])
+  const { data: bucketHistory = [] } = useBandwidthHistory(historyMAC, historyRange)
   const totals = active.reduce(
     (sum, row) => ({ upload: sum.upload + (row.measurement?.uploadBPS || 0), download: sum.download + (row.measurement?.downloadBPS || 0) }),
     { upload: 0, download: 0 },
@@ -107,7 +108,12 @@ export function BandwidthMonitorView() {
                     <TableRow key={device.mac}>
                       <TableCell><p className="text-sm font-medium">{device.name}</p><p className="font-mono text-[10px] text-muted-foreground">{device.ip}</p></TableCell>
                       <TableCell><p className="text-xs text-primary">↓ {formatRate(measurement?.downloadBPS || 0, rateUnit)}</p><p className="text-xs text-muted-foreground">↑ {formatRate(measurement?.uploadBPS || 0, rateUnit)}</p></TableCell>
-                      <TableCell><p className="text-xs">↓ {formatBytes(measurement?.downloadBytes || 0)}</p><p className="text-xs text-muted-foreground">↑ {formatBytes(measurement?.uploadBytes || 0)}</p></TableCell>
+                      <TableCell>{measurement ? (
+                        <>
+                          <p className="text-xs">↓ {formatBytes(measurement.downloadBytes)}</p>
+                          <p className="text-xs text-muted-foreground">↑ {formatBytes(measurement.uploadBytes)}</p>
+                        </>
+                      ) : "—"}</TableCell>
                       <TableCell><p className="text-xs">↓ {formatRate(measurement?.peakDownloadBPS || 0, rateUnit)}</p><p className="text-xs text-muted-foreground">↑ {formatRate(measurement?.peakUploadBPS || 0, rateUnit)}</p></TableCell>
                       <TableCell><TrafficBars measurement={measurement} /></TableCell>
                       <TableCell className="text-right">

@@ -6,6 +6,7 @@ package traffic
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -98,6 +99,10 @@ func NewMonitor(provider Provider, interval, retention time.Duration) *Monitor {
 func (m *Monitor) Changes() <-chan struct{} { return m.changed }
 
 func (m *Monitor) StartSession(mac string, at time.Time) {
+	mac = normalizeMACKey(mac)
+	if mac == "" {
+		return
+	}
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
@@ -108,13 +113,20 @@ func (m *Monitor) StartSession(mac string, at time.Time) {
 	}
 	m.sessions = append(m.sessions, Session{ID: mac + "-" + at.UTC().Format("20060102T150405.000000000Z"), MAC: mac, StartedAt: at.UTC()})
 	m.active[mac] = len(m.sessions) - 1
-	m.devices[mac] = DeviceSnapshot{MAC: mac}
+	snapshot := m.devices[mac]
+	snapshot.MAC = mac
+	snapshot.UploadBPS, snapshot.DownloadBPS = 0, 0
+	m.devices[mac] = snapshot
 	delete(m.previous, mac)
 	m.mu.Unlock()
 	m.notifyChanged()
 }
 
 func (m *Monitor) StopSession(mac string, at time.Time) {
+	mac = normalizeMACKey(mac)
+	if mac == "" {
+		return
+	}
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
@@ -126,7 +138,6 @@ func (m *Monitor) StopSession(mac string, at time.Time) {
 	}
 	snapshot := m.devices[mac]
 	m.sessions[index].EndedAt = at.UTC()
-	m.sessions[index].UploadBytes, m.sessions[index].DownloadBytes = snapshot.UploadBytes, snapshot.DownloadBytes
 	snapshot.UploadBPS, snapshot.DownloadBPS = 0, 0
 	m.devices[mac] = snapshot
 	delete(m.active, mac)
@@ -170,20 +181,115 @@ func (m *Monitor) RestoreState(state State, now time.Time) {
 	m.mu.Lock()
 	m.sessions = append([]Session(nil), state.Sessions...)
 	for index := range m.sessions {
+		m.sessions[index].MAC = normalizeMACKey(m.sessions[index].MAC)
 		if m.sessions[index].EndedAt.IsZero() {
 			m.sessions[index].EndedAt = now.UTC()
 		}
 	}
+	m.buckets = make(map[string]Bucket, len(state.Buckets))
 	for _, bucket := range state.Buckets {
+		bucket.MAC = normalizeMACKey(bucket.MAC)
 		if bucket.MAC != "" && !bucket.Start.IsZero() {
 			m.buckets[bucketKey(bucket.MAC, bucket.Granularity, bucket.Start)] = bucket
 		}
 	}
 	m.pruneBuckets(now.UTC())
+	m.devices = restoreDevices(m.sessions, m.buckets)
 	m.mu.Unlock()
 }
 
+func SnapshotsFromState(state State) []DeviceSnapshot {
+	buckets := make(map[string]Bucket, len(state.Buckets))
+	for _, bucket := range state.Buckets {
+		bucket.MAC = normalizeMACKey(bucket.MAC)
+		if bucket.MAC != "" && !bucket.Start.IsZero() {
+			buckets[bucketKey(bucket.MAC, bucket.Granularity, bucket.Start)] = bucket
+		}
+	}
+	devices := restoreDevices(state.Sessions, buckets)
+	result := make([]DeviceSnapshot, 0, len(devices))
+	for _, current := range devices {
+		result = append(result, current)
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].MAC < result[j].MAC })
+	return result
+}
+
+func restoreDevices(sessions []Session, buckets map[string]Bucket) map[string]DeviceSnapshot {
+	type totals struct {
+		upload   uint64
+		download uint64
+	}
+	sessionTotals := make(map[string]totals)
+	bucketTotals := make(map[string]map[string]totals)
+	snapshots := make(map[string]DeviceSnapshot)
+
+	for _, session := range sessions {
+		mac := normalizeMACKey(session.MAC)
+		if mac == "" {
+			continue
+		}
+		sum := sessionTotals[mac]
+		sum.upload += session.UploadBytes
+		sum.download += session.DownloadBytes
+		sessionTotals[mac] = sum
+		if _, exists := snapshots[mac]; !exists {
+			snapshots[mac] = DeviceSnapshot{MAC: mac}
+		}
+	}
+
+	for _, bucket := range buckets {
+		mac := normalizeMACKey(bucket.MAC)
+		if mac == "" {
+			continue
+		}
+		byGranularity := bucketTotals[mac]
+		if byGranularity == nil {
+			byGranularity = make(map[string]totals, 3)
+			bucketTotals[mac] = byGranularity
+		}
+		sum := byGranularity[bucket.Granularity]
+		sum.upload += bucket.UploadBytes
+		sum.download += bucket.DownloadBytes
+		byGranularity[bucket.Granularity] = sum
+
+		snapshot := snapshots[mac]
+		snapshot.MAC = mac
+		if bucket.PeakUploadBPS > snapshot.PeakUploadBPS {
+			snapshot.PeakUploadBPS = bucket.PeakUploadBPS
+			snapshot.PeakUploadAt = bucket.Start
+		}
+		if bucket.PeakDownloadBPS > snapshot.PeakDownloadBPS {
+			snapshot.PeakDownloadBPS = bucket.PeakDownloadBPS
+			snapshot.PeakDownloadAt = bucket.Start
+		}
+		snapshots[mac] = snapshot
+	}
+
+	for mac, snapshot := range snapshots {
+		upload := sessionTotals[mac].upload
+		download := sessionTotals[mac].download
+		for _, sum := range bucketTotals[mac] {
+			if sum.upload > upload {
+				upload = sum.upload
+			}
+			if sum.download > download {
+				download = sum.download
+			}
+		}
+		snapshot.UploadBytes = upload
+		snapshot.DownloadBytes = download
+		snapshots[mac] = snapshot
+	}
+	return snapshots
+}
+
+func normalizeMACKey(mac string) string {
+	return strings.ToLower(strings.TrimSpace(mac))
+}
+
 func (m *Monitor) History(mac string, since time.Time, granularity string) []Bucket {
+	mac = normalizeMACKey(mac)
 	m.mu.RLock()
 	result := make([]Bucket, 0)
 	for _, bucket := range m.buckets {
@@ -233,16 +339,23 @@ func (m *Monitor) sample(ctx context.Context, at time.Time) {
 	defer m.mu.Unlock()
 	m.lastErr = err
 	if err != nil {
+		for mac := range m.active {
+			current := m.devices[mac]
+			current.UploadBPS, current.DownloadBPS = 0, 0
+			m.devices[mac] = current
+		}
 		return
 	}
 	cutoff := at.Add(-m.retention)
 	for _, counter := range counters {
-		if _, active := m.active[counter.MAC]; !active {
+		mac := normalizeMACKey(counter.MAC)
+		sessionIndex, active := m.active[mac]
+		if !active {
 			continue
 		}
-		current := m.devices[counter.MAC]
-		current.MAC = counter.MAC
-		previous, found := m.previous[counter.MAC]
+		current := m.devices[mac]
+		current.MAC = mac
+		previous, found := m.previous[mac]
 		if found && at.After(previous.at) {
 			uploadDelta := counterDelta(counter.UploadBytes, previous.upload)
 			downloadDelta := counterDelta(counter.DownloadBytes, previous.download)
@@ -251,6 +364,8 @@ func (m *Monitor) sample(ctx context.Context, at time.Time) {
 			current.DownloadBPS = uint64(float64(downloadDelta) * 8 / seconds)
 			current.UploadBytes += uploadDelta
 			current.DownloadBytes += downloadDelta
+			m.sessions[sessionIndex].UploadBytes += uploadDelta
+			m.sessions[sessionIndex].DownloadBytes += downloadDelta
 			if current.UploadBPS > current.PeakUploadBPS {
 				current.PeakUploadBPS, current.PeakUploadAt = current.UploadBPS, at
 			}
@@ -259,7 +374,7 @@ func (m *Monitor) sample(ctx context.Context, at time.Time) {
 			}
 			current.History = append(current.History, Point{At: at, UploadBytes: uploadDelta,
 				DownloadBytes: downloadDelta, UploadBPS: current.UploadBPS, DownloadBPS: current.DownloadBPS})
-			m.recordBuckets(counter.MAC, at, uploadDelta, downloadDelta, current.UploadBPS, current.DownloadBPS)
+			m.recordBuckets(mac, at, uploadDelta, downloadDelta, current.UploadBPS, current.DownloadBPS)
 		}
 		first := 0
 		for first < len(current.History) && current.History[first].At.Before(cutoff) {
@@ -268,8 +383,8 @@ func (m *Monitor) sample(ctx context.Context, at time.Time) {
 		if first > 0 {
 			current.History = append([]Point(nil), current.History[first:]...)
 		}
-		m.previous[counter.MAC] = previousCounter{at: at, upload: counter.UploadBytes, download: counter.DownloadBytes}
-		m.devices[counter.MAC] = current
+		m.previous[mac] = previousCounter{at: at, upload: counter.UploadBytes, download: counter.DownloadBytes}
+		m.devices[mac] = current
 	}
 	m.pruneBuckets(at)
 	m.notifyChangedLocked()

@@ -8,14 +8,14 @@ import { formatDate } from "@/lib/format"
 import type { Device } from "@/lib/wails/types"
 import type { BandwidthLimit } from "@/lib/wails/types"
 import { bandwidthSummary } from "@/features/bandwidth/format"
-import { type DeviceSortKey, isControlEligible } from "./device-list"
+import { type DeviceSortKey, deviceDisplayName, isControlEligible, manufacturer } from "./device-list"
 import { useSetDeviceWhitelisted } from "./devices.queries"
 import { useRateUnit } from "@/lib/measurement"
 
 const sortableColumns: Array<{ key: DeviceSortKey; label: string }> = [
-  { key: "name", label: "Device" },
+  { key: "name", label: "Device name" },
   { key: "ip", label: "Address" },
-  { key: "vendor", label: "Vendor" },
+  { key: "vendor", label: "Manufacturer" },
   { key: "type", label: "Type" },
   { key: "role", label: "Role" },
   { key: "online", label: "Status" },
@@ -177,7 +177,7 @@ function DeviceRow({
           />
           <div>
             <div className="flex items-center gap-1.5">
-              <p className="font-medium">{device.name || device.ip}</p>
+              <p className="font-medium">{deviceDisplayName(device)}</p>
               {device.whitelisted && (
                 <Badge variant="outline" className="h-4 gap-0.5 px-1 text-[10px] text-primary">
                   <ShieldCheck className="size-2.5" />
@@ -200,7 +200,7 @@ function DeviceRow({
         </div>
       </TableCell>
       <TableCell className="max-w-48 truncate text-muted-foreground" title={device.vendor}>
-        {device.vendor || "Unknown"}
+        {manufacturer(device.vendor)}
       </TableCell>
       <TableCell>
         <Badge variant="secondary">{device.type || "Unknown"}</Badge>

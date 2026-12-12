@@ -8,18 +8,17 @@ import { errorMessage } from "@/lib/errors"
 export const useBandwidthMonitors = (enabled: boolean) =>
   useQuery({ queryKey: queryKeys.bandwidthMonitors, queryFn: wailsClient.bandwidthMonitors, enabled, retry: false })
 
-export const useBandwidthMeasurements = (enabled: boolean) =>
+export const useBandwidthMeasurements = (live: boolean) =>
   useQuery({
     queryKey: queryKeys.bandwidthMeasurements,
     queryFn: wailsClient.bandwidthMeasurements,
-    enabled,
     retry: false,
-    refetchInterval: enabled ? 1000 : false,
+    refetchInterval: live ? 1000 : false,
   })
 
 export const useBandwidthHealth = (enabled: boolean) => useQuery({ queryKey: queryKeys.bandwidthHealth, queryFn: wailsClient.bandwidthMonitorHealth, enabled, retry: false, refetchInterval: enabled ? 5000 : false })
 
-export const useBandwidthHistory = (mac: string, range: string, enabled: boolean) => useQuery({
+export const useBandwidthHistory = (mac: string, range: string, enabled = true) => useQuery({
   queryKey: queryKeys.bandwidthHistory(mac, range), queryFn: () => wailsClient.bandwidthHistory(mac, range), enabled: enabled && Boolean(mac), retry: false,
 })
 
@@ -30,6 +29,7 @@ export function useStartBandwidthMonitor() {
     onSuccess: async () => {
       await Promise.all([
         client.invalidateQueries({ queryKey: queryKeys.bandwidthMonitors }),
+        client.invalidateQueries({ queryKey: queryKeys.bandwidthMeasurements }),
         client.invalidateQueries({ queryKey: queryKeys.status }),
       ])
       toast.success("Bandwidth monitoring started")
@@ -50,6 +50,7 @@ export function useStopBandwidthMonitor() {
     onSuccess: async () => {
       await Promise.all([
         client.invalidateQueries({ queryKey: queryKeys.bandwidthMonitors }),
+        client.invalidateQueries({ queryKey: queryKeys.bandwidthMeasurements }),
         client.invalidateQueries({ queryKey: queryKeys.status }),
       ])
       toast.success("Bandwidth monitoring stopped")

@@ -18,6 +18,7 @@ import (
 	"github.com/amdzy/NetWarden/internal/metadata"
 	networkgateway "github.com/amdzy/NetWarden/internal/network/gateway"
 	"github.com/amdzy/NetWarden/internal/shaping"
+	trafficmetrics "github.com/amdzy/NetWarden/internal/traffic"
 )
 
 type fixedGateway struct{ route networkgateway.Route }
@@ -373,5 +374,101 @@ func TestBootstrapTimesOutGatewayResolutionAndClosesDriver(t *testing.T) {
 	driver.mu.Unlock()
 	if !closed {
 		t.Fatal("driver was not closed after gateway resolution timeout")
+	}
+}
+
+type bandwidthMonitorRuntimeDriver struct {
+	bandwidthRuntimeDriver
+}
+
+func (d *bandwidthMonitorRuntimeDriver) StartBandwidthMonitor(context.Context, netip.Addr, net.HardwareAddr) error {
+	return nil
+}
+func (d *bandwidthMonitorRuntimeDriver) StopBandwidthMonitor(context.Context, netip.Addr, net.HardwareAddr) error {
+	return nil
+}
+func (d *bandwidthMonitorRuntimeDriver) BandwidthTraffic(context.Context) ([]shaping.DeviceTrafficStats, error) {
+	return nil, nil
+}
+func (d *bandwidthMonitorRuntimeDriver) BandwidthForwarderStats(context.Context) (shaping.ForwarderStats, error) {
+	return shaping.ForwarderStats{}, nil
+}
+
+func TestRuntimePersistsClosedTrafficSessionsAndRestoresUsageOnBootstrap(t *testing.T) {
+	localMAC, _ := net.ParseMAC("02:00:00:00:00:10")
+	gatewayMAC, _ := net.ParseMAC("00:00:0c:00:00:01")
+	peerMAC, _ := net.ParseMAC("02:00:00:00:00:25")
+	peerIP := netip.MustParseAddr("192.168.1.25")
+	now := time.Now().UTC()
+
+	settings := appconfig.NewStore(filepath.Join(t.TempDir(), "config.json"))
+	historyStore := history.NewStore(settings.Path() + ".history.json")
+	if err := historyStore.Save(history.Snapshot{
+		Devices: []device.Device{{IP: peerIP, Addresses: []netip.Addr{peerIP}, MAC: peerMAC.String(), Role: device.RolePeer, FirstSeen: now.Add(-time.Hour), LastSeen: now}},
+		Traffic: trafficmetrics.State{
+			Sessions: []trafficmetrics.Session{{
+				ID: "prior-1", MAC: peerMAC.String(), StartedAt: now.Add(-10 * time.Minute), EndedAt: now.Add(-5 * time.Minute),
+				UploadBytes: 1200, DownloadBytes: 3400,
+			}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	makeRuntime := func() *Runtime {
+		t.Helper()
+		rt, err := Bootstrap(context.Background(), Dependencies{
+			Gateway: fixedGateway{route: networkgateway.Route{
+				GatewayIP: netip.MustParseAddr("192.168.1.1"), InterfaceIP: netip.MustParseAddr("192.168.1.2"),
+			}},
+			Open: func(string) (capture.Driver, error) { return &bandwidthMonitorRuntimeDriver{}, nil },
+			Resolve: func(context.Context, capture.Driver, net.HardwareAddr, netip.Addr, netip.Addr) (net.HardwareAddr, error) {
+				return gatewayMAC, nil
+			},
+			Settings: settings,
+			History:  historyStore,
+		}, Config{
+			Interface: pcapdriver.Interface{
+				Name: "pcap0", SystemName: "en0", MAC: localMAC,
+				Prefixes: []netip.Prefix{netip.MustParsePrefix("192.168.1.2/24")},
+			},
+			ScanInterval: time.Hour,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rt
+	}
+
+	rt := makeRuntime()
+	measurements, err := rt.BandwidthMeasurements()
+	if err != nil || len(measurements) != 1 || measurements[0].UploadBytes != 1200 || measurements[0].DownloadBytes != 3400 {
+		t.Fatalf("restored measurements = %#v err=%v", measurements, err)
+	}
+	if _, _, err := rt.registry.Observe(device.Observation{IP: peerIP, MAC: peerMAC, SeenAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- rt.Run(ctx) }()
+	for event := range rt.Events() {
+		if event.Kind == EventRuntimeStarted {
+			break
+		}
+	}
+	if err := rt.StartBandwidthMonitor(context.Background(), ControlTarget{IP: peerIP, MAC: peerMAC}); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("runtime exit = %v, want context.Canceled", err)
+	}
+
+	saved, err := historyStore.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Traffic.Sessions) != 2 || saved.Traffic.Sessions[1].EndedAt.IsZero() {
+		t.Fatalf("expected stopped session persisted with EndedAt, got %#v", saved.Traffic.Sessions)
 	}
 }

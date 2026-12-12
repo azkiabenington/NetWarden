@@ -572,11 +572,14 @@ func (r *Runtime) Run(ctx context.Context) error {
 		r.forwardEvents(workerCtx)
 	}()
 	var persistenceWorker sync.WaitGroup
+	var cancelPersist context.CancelFunc
 	if r.history != nil {
+		var persistCtx context.Context
+		persistCtx, cancelPersist = context.WithCancel(context.Background())
 		persistenceWorker.Add(1)
 		go func() {
 			defer persistenceWorker.Done()
-			r.persistHistory(workerCtx)
+			r.persistHistory(persistCtx)
 		}()
 	}
 	go func() { workerResults <- workerError(StageCapture, r.service.Run(workerCtx)) }()
@@ -605,6 +608,9 @@ func (r *Runtime) Run(ctx context.Context) error {
 	closeErr := r.service.Close()
 	cancel()
 	eventWorkers.Wait()
+	if cancelPersist != nil {
+		cancelPersist()
+	}
 	persistenceWorker.Wait()
 
 	r.mu.Lock()
